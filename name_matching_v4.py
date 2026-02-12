@@ -321,6 +321,14 @@ def check_initial_match(p1: Dict, p2: Dict, given1: List[str], given2: List[str]
     elif init2 and not init1:
         if init2.issubset(first_letters1):
             expands = True
+    # Also detect expansion when one side has no full given names
+    # but has initials compatible with the other side's name set
+    if not expands and not given1 and init1 and (given2 or init2):
+        if init1.issubset(all_init2):
+            expands = True
+    if not expands and not given2 and init2 and (given1 or init1):
+        if init2.issubset(all_init1):
+            expands = True
 
     return compatible, expands
 
@@ -465,13 +473,20 @@ def decide_match_v4(name1: str, name2: str, district1: str, district2: str,
     if is_common_surname and given_score < 0.85:
         # Allow if initials expand and are compatible
         if not (initials_expand and initials_compatible):
-            return {
-                'decision': 'reject',
-                'confidence': 'high',
-                'reason': f"Common surname ({surname1}) but given names differ: {given1} vs {given2} (score={given_score:.2f})",
-                'score': overall_score,
-                'details': details
-            }
+            # Also allow if one set of given names is a subset of the other
+            # (same person with varying middle name inclusion)
+            given_set1 = set(given1) if given1 else set()
+            given_set2 = set(given2) if given2 else set()
+            given_is_subset = (given_set1 and given_set2 and
+                              (given_set1.issubset(given_set2) or given_set2.issubset(given_set1)))
+            if not given_is_subset:
+                return {
+                    'decision': 'reject',
+                    'confidence': 'high',
+                    'reason': f"Common surname ({surname1}) but given names differ: {given1} vs {given2} (score={given_score:.2f})",
+                    'score': overall_score,
+                    'details': details
+                }
 
     # Rule 3: Different district + overall similarity < 0.85
     if dist['different'] and overall_score < 0.85:
@@ -484,7 +499,9 @@ def decide_match_v4(name1: str, name2: str, district1: str, district2: str,
         }
 
     # Rule 4: Given name score < 0.50 AND no initial match
-    if given_score < 0.50 and not initials_expand:
+    # Exception: skip when neither side has full given names (initials-only records)
+    has_full_given = bool(given1) or bool(given2)
+    if given_score < 0.50 and not initials_expand and has_full_given:
         return {
             'decision': 'reject',
             'confidence': 'high',
@@ -558,6 +575,21 @@ def decide_match_v4(name1: str, name2: str, district1: str, district2: str,
             'score': overall_score,
             'details': details
         }
+
+    # Rule 6: Name tokens are a subset match + high surname + same/similar district
+    # Handles candidates with varying middle name inclusion across elections
+    tokens1 = set(p1['full_names'])
+    tokens2 = set(p2['full_names'])
+    if tokens1 and tokens2:
+        is_token_subset = tokens1.issubset(tokens2) or tokens2.issubset(tokens1)
+        if is_token_subset and surname_score >= 0.90 and dist['same']:
+            return {
+                'decision': 'accept',
+                'confidence': 'high',
+                'reason': f"Name subset match ({min(len(tokens1),len(tokens2))}/{max(len(tokens1),len(tokens2))} tokens), district {dist['match_type']}",
+                'score': overall_score,
+                'details': details
+            }
 
     # ========== REVIEW (should be smaller now) ==========
 
